@@ -47,8 +47,8 @@ def get_job_from_function(handler, interval, key=None):
 
 
 def run(local_jobs=None, blocking=True, stop_event=None):
-    # stop_event lets a host process (see the worker management command)
-    # stop the loop cleanly from another thread.
+    # stop_event lets a host process that embeds the loop in a thread
+    # stop it cleanly from another thread.
     if stop_event is None:
         stop_event = threading.Event()
     if local_jobs is None:

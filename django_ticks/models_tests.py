@@ -35,7 +35,7 @@ def test_register_job():
     local_job = _local_jobs[0]
     assert local_job.handler == sample_handler
     assert local_job.interval == timedelta(minutes=30)
-    assert local_job.key == "django_scheduler.models_tests.sample_handler"
+    assert local_job.key == "django_ticks.models_tests.sample_handler"
 
 
 @pytest.mark.django_db

@@ -1,0 +1,56 @@
+[project]
+name = "django-ticks"
+version = "0.1.0"
+description = "Periodic jobs for Django: declared in code, remembered in one table, run from cron or as a daemon"
+authors = [{ name = "Jan Rydzewski" }]
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "django>=4.2",
+]
+keywords = ["django", "scheduler", "periodic", "cron", "jobs", "postgresql"]
+classifiers = [
+    "Framework :: Django",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Monitoring",
+]
+
+[project.urls]
+repository = "https://github.com/EE/django-ticks"
+
+[tool.poetry]
+packages = [
+    { include = "django_ticks" },
+]
+
+[tool.poetry.group.dev.dependencies]
+pytest-django = "*"
+flake8 = "*"
+flake8-isort = "*"
+flake8-pyproject = "*"
+django-environ = "*"
+psycopg = { extras = ["binary"], version = "*" }
+
+[build-system]
+requires = ["poetry-core>=2.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "example_project.settings"
+python_files = ["tests.py", "test_*.py", "*_tests.py"]
+addopts = "--reuse-db"
+
+[tool.flake8]
+ignore = [
+    "E501",  # line too long
+    "W504",  # line break after binary operator
+]
+
+[tool.isort]
+skip_gitignore = true
+lines_after_imports = 2
+# 5 = Hanging Grid Grouped
+multi_line_output = 5
+include_trailing_comma = true

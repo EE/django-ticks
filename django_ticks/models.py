@@ -1,4 +1,3 @@
-import datetime
 import inspect
 import logging
 import threading
@@ -29,7 +28,7 @@ class LocalJob:
     """
     key: str
     handler: Callable
-    interval: datetime.timedelta
+    schedule: Callable  # last_run -> next_run
 
 
 _local_jobs = []
@@ -43,7 +42,22 @@ def register_job(handler, interval, key=None):
 def get_job_from_function(handler, interval, key=None):
     if key is None:
         key = inspect.getmodule(handler).__name__ + '.' + handler.__name__
-    return LocalJob(key=key, handler=handler, interval=interval)
+    schedule = interval if callable(interval) else every(interval)
+    return LocalJob(key=key, handler=handler, schedule=schedule)
+
+
+def every(interval):
+    return lambda last_run: last_run + interval
+
+
+def get_next_run(local_job, last_run):
+    next_run = local_job.schedule(last_run)
+    if next_run <= last_run:
+        # such a job would always be due and the loop would never move past it
+        raise ValueError(
+            f"Job {local_job.key}: next run ({next_run}) must be later than last run ({last_run})"
+        )
+    return next_run
 
 
 def run(local_jobs=None, blocking=True, stop_event=None):
@@ -56,24 +70,12 @@ def run(local_jobs=None, blocking=True, stop_event=None):
         local_jobs = _local_jobs.copy()
         del _local_jobs  # prevent adding more jobs after we started
 
-    # build a queue of jobs to run
-    db_jobs = get_or_create_db_jobs(local_jobs)
-    queue = []
+    logger.info("Starting scheduler. Jobs: %s", [job.key for job in local_jobs])
+
+    # Check every job once; run_job knows which of them are due.
     now = timezone.now()
-    for local_job in local_jobs:
-        db_job = db_jobs[local_job.key]
-        if db_job.last_run:
-            next_run = db_job.last_run + local_job.interval
-        else:
-            next_run = now
-        queue.append((next_run, local_job))
-    queue.sort(key=lambda x: x[0])
-    del db_jobs
-    del local_jobs
+    queue = [(now, local_job) for local_job in local_jobs]
 
-    logger.info("Starting scheduler. Jobs: %s", [job.key for _, job in queue])
-
-    # run jobs
     while not stop_event.is_set():
         now = timezone.now()
         if not queue:
@@ -91,45 +93,23 @@ def run(local_jobs=None, blocking=True, stop_event=None):
                 logger.info("Stop requested, exiting")
                 break
 
-        next_run, local_job = queue.pop(0)
-        db_job = run_job(local_job)
-
-        queue.append((db_job.last_run + local_job.interval, local_job))
+        queue.pop(0)
+        next_run = get_next_run(local_job, run_job(local_job))
+        logger.info("Next run of %s: %s", local_job.key, next_run.isoformat())
+        queue.append((next_run, local_job))
         queue.sort(key=lambda x: x[0])
-
-
-def get_or_create_db_jobs(local_jobs):
-    db_jobs = {
-        db_job.key: db_job
-        for db_job in Job.objects.filter(
-            key__in=[local_job.key for local_job in local_jobs]
-        )
-    }
-    for local_job in local_jobs:
-        if local_job.key not in db_jobs:
-            logger.info("Creating missing DB job entry, key=%s", local_job.key)
-            db_job = Job(key=local_job.key)
-            db_job.save()
-            db_jobs[local_job.key] = db_job
-    return db_jobs
 
 
 @transaction.atomic
 def run_job(local_job):
-    db_job = Job.objects.filter(
-        key=local_job.key,
-    ).select_for_update(
-        no_key=True,
-    ).first()
-    if not db_job:
-        db_job = get_or_create_db_jobs([local_job])[local_job.key]
+    """
+    Run the job if it is due. Return its last run, whether it happened now or before.
+    """
+    db_job, _ = Job.objects.select_for_update(no_key=True).get_or_create(key=local_job.key)
 
     now = timezone.now()
-    if db_job.last_run:
-        next_run = db_job.last_run + local_job.interval
-        if next_run > now:
-            logger.info("Job %s is not due yet, skipping", local_job.key)
-            return db_job
+    if db_job.last_run and get_next_run(local_job, db_job.last_run) > now:
+        return db_job.last_run
 
     logger.info("Running job %s", local_job.key)
     try:
@@ -139,4 +119,4 @@ def run_job(local_job):
         logger.exception("Error running job %s", local_job.key)
     db_job.last_run = now
     db_job.save(update_fields=['last_run'])
-    return db_job
+    return now

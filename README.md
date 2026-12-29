@@ -29,7 +29,7 @@ The process running it is interchangeable.
 
 - **Code declares.**
   A job is a `register_job` call executed at import time:
-  a handler, an interval, and a key that defaults
+  a handler, a schedule (an interval or a function), and a key that defaults
   to the handler's module path and name.
   The database cannot create or edit a job,
   and the admin is read-only.
@@ -61,7 +61,7 @@ in a savepoint of its own:
 its writes commit together with the `last_run` update,
 and if it raises, its writes roll back,
 the error is logged, and `last_run` still advances,
-so the job runs again after its interval rather than every tick.
+so the job runs again at its next scheduled time rather than every tick.
 Keep handlers short:
 a long handler holds its row lock and an open transaction
 for as long as it runs.
@@ -72,14 +72,12 @@ Heavy work belongs in a task queue the handler merely feeds.
 - **Run history.**
   One row per job, not per run. Your logs have the history.
 - **Retries.**
-  A failing job is retried by its own interval.
+  A failing job is retried by its own schedule.
   A retry loop on a job that ticks every second
   is worse than a skipped run.
-- **Cron expressions and clock alignment.**
-  Jobs run at "last run plus interval", not "at 03:00".
-  The next run is computed in one place (`run` and `run_job` in `models.py`),
-  so clock-aligned schedules could be added without changing the model;
-  they have not been needed.
+- **Cron expressions.**
+  For fixed times, such as "every hour at :50",
+  write [a function](#custom-schedules).
 - **Per-job parallelism.**
   A job runs in one process at a time. That is what the lock is for.
 - **A task queue.**
@@ -107,8 +105,10 @@ Add `django_ticks` to `INSTALLED_APPS` and run `migrate`.
 
 `register_job(handler, interval, key=None)` records a job
 in the current process.
+The interval is a `timedelta`, or a function
+for [custom schedules](#custom-schedules).
 The handler is called as `handler(now=...)`
-with the timestamp the tick started at.
+with the timestamp that becomes the job's `last_run`.
 Registrations must have happened before `run()` starts,
 so put them in a module imported from your `AppConfig.ready`:
 
@@ -137,6 +137,37 @@ register_job(
 
 Rows of jobs that no longer exist in code are left alone.
 The admin is read-only, so drop them from a shell if they bother you.
+
+### Custom schedules
+
+A `timedelta` counts from the last run, so start times drift.
+To run at fixed times, pass a function
+that takes `last_run` and returns the next run:
+
+```python
+def at_50(last_run):
+    next_run = last_run.replace(minute=50, second=0, microsecond=0)
+    if next_run <= last_run:
+        next_run += timedelta(hours=1)
+    return next_run
+
+
+register_job(rebuild_stats, at_50)
+```
+
+- **Compute from `last_run`, never from the current time.**
+  "The next :50 from now" is always in the future,
+  so the job would silently never run again.
+- `last_run` is in UTC.
+  For local times, convert it with `last_run.astimezone(...)`.
+- The result must be later than `last_run`.
+  If it is not, or if the function raises,
+  the whole tick stops, other jobs included.
+- The function is called while the job's row is locked.
+  Keep it quick.
+- A new job runs on the next tick, without calling the function.
+
+`tick` logs the next run of every job at `INFO` level.
 
 ## Running
 
